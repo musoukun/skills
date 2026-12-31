@@ -427,13 +427,24 @@ def warp(P):
     return out.reshape(sh).astype(F)
 
 
+def eye_round(x, z, D, G):
+    """目のまわりだけ, 前後の動きを直す。黒目の幅では平らにし, 目頭と目尻へ向けて丸く奥へ曲げる。まっすぐ傾けると, 黒目が外を向いて, 横から真ん丸に見える。"""
+    if not LOOK['eye_round']: return D
+    e = (WARP or {}).get('eye'); cx = EYE_X + EYE_DX + (np.mean([-e['L'][0], e['R'][0]]) if e else 0); cz = EYE_Z + EYE_DZ + (np.mean([e['L'][1], e['R'][1]]) if e else 0)
+    W = np.exp(-(((x - cx + .1) / 1.75) ** 2) ** 2 - (((z - cz) / .95) ** 2) ** 2) * LOOK['eye_round']; i = np.where(W > 1e-3)[0]
+    if not len(i): return D
+    at = lambda u: float(G(np.array([[cx + u, cz]]))[0]); m, lo, hi = at(0), at(LID_A), at(LID_B); s = np.clip((hi - lo) / (LID_B - LID_A), -.18, .18); f = .5; u = x[i] - cx  # f = 黒目の半径より少し内側まで平ら
+    m = min(m, .5 * (m + min(lo, hi))); E = m + s * u + (hi - m - s * LID_B) * np.clip((u - f) / (LID_B - f), 0, 1.25) ** 2 + (lo - m - s * LID_A) * np.clip((-u - f) / (-LID_A - f), 0, 1.25) ** 2
+    D = D.copy(); D[i] = D[i] * (1 - W[i]) + E * W[i]; return D
+
+
 def deepen(Q):
     """置いた後の点を, カメラとその点を結ぶ線の上で前後に動かす。正面の絵での位置は変わらない。量は depth.py が warp.json の deep に書く。"""
     d = (WARP or {}).get('deep')
     if not d: return Q
     c, w = np.array(d['c']), np.array(d['w']); sh = Q.shape; Q = np.array(Q, np.float64).reshape(-1, 3); k = (Q[:, 1] - CAM_Y) / (LENS_Y - CAM_Y); x, z = Q[:, 0] / k, CAM_Z + (Q[:, 2] - CAM_Z) / k; f = sstep(2.5, -4.5, Q[:, 1]) * sstep(9.0, 6.6, np.abs(x)) * sstep(-13, -10.5, z) * sstep(8.5, 5, z); i = np.where(f > 0)[0]
     for a in range(0, len(i), 200000):
-        j = i[a:a + 200000]; q = np.stack([np.abs(x[j]), z[j]], 1); D = np.exp(-((q[:, None] - c[None]) ** 2).sum(-1) / (2 * d['r'] ** 2)) @ w; y = Q[j, 1] + D * f[j]; n = (y - CAM_Y) / (LENS_Y - CAM_Y); Q[j] = np.stack([x[j] * n, y, CAM_Z + (z[j] - CAM_Z) * n], 1)
+        j = i[a:a + 200000]; q = np.stack([np.abs(x[j]), z[j]], 1); G = lambda v: np.exp(-((v[:, None] - c[None]) ** 2).sum(-1) / (2 * d['r'] ** 2)) @ w; D = eye_round(q[:, 0], q[:, 1], G(q), G); y = Q[j, 1] + D * f[j]; n = (y - CAM_Y) / (LENS_Y - CAM_Y); Q[j] = np.stack([x[j] * n, y, CAM_Z + (z[j] - CAM_Z) * n], 1)
     return Q.reshape(sh).astype(F)
 
 

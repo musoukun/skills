@@ -15,6 +15,7 @@ DEFAULT = dict(
     gaze=dict(yaw=0, pitch=0),                # 目の向き (度)
     pupil=1.0,                                # 瞳孔の大きさの倍率。明るい目で黒目が大きく見えるときは .75
     chin_drop=0.0,                            # あご先の下を下げる量 (cm)
+    eye_round=1.0,                            # 横から見た目を丸く保つ強さ 0〜1。depth.sh を流した頭で効く
     asym=1.0,                                 # 自然な左右差の強さ
     ears=None,                                # 耳。base を書かない頭: {"z":-2.9,"size":1.0,"open":28} (z = 中心の高さ, open = 開き 度)。書かなければ耳は付かない。base を書いた頭: {"dz":0,"size":1.0,"out":0} (dz = 上下にずらす量, out = 外へ出す量, cm)
     lips=dict(upper=1.0, lower=1.0),          # 上唇と下唇の厚みの倍率

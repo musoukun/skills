@@ -1,12 +1,14 @@
 """正面の見え方を変えずに, 目・口・頬の前後の位置を三面図の横顔に合わせる → warp.json の deep。prof.py の後に使う。
 python depth.py --yaw 9 目尻=-6.45 口角=-7.2 "2.0,-3.6=-8.6" …
 名前 (または正面の絵での x,z) = 横顔の絵での左右の位置 (cm)。profile.sh の目盛りで読む。--yaw = 横顔の絵が真横からこちらへ向いている角度。
-値を渡さなければ, 今の位置を表示する。"""
+値を渡さなければ, 今の位置を表示する。--add = 前に渡した位置を残したまま, 足りない所だけを動かす。値の代わりに「そのまま」と書いた所は動かさない (動かす所のとなりを止めるのに使う)。"""
 import sys, json, argparse, numpy as np
 import head_shape as hs, hair
 from look import PROJ
-a = argparse.ArgumentParser(); a.add_argument('--yaw', type=float); a.add_argument('--r', type=float, default=1.1); a.add_argument('--keep', type=float, default=.03); a.add_argument('pts', nargs='*'); a = a.parse_args()
-q = PROJ + '/warp.json'; J = json.load(open(q)); hs.WARP.pop('deep', None)
+a = argparse.ArgumentParser(); a.add_argument('--yaw', type=float); a.add_argument('--r', type=float, default=1.1); a.add_argument('--keep', type=float, default=.03); a.add_argument('--add', action='store_true'); a.add_argument('pts', nargs='*'); a = a.parse_args()
+q = PROJ + '/warp.json'; J = json.load(open(q)); old = J.get('deep') if a.add else None
+if old: a.r = old['r']
+else: hs.WARP.pop('deep', None)
 if a.yaw is not None: J.setdefault('side', {})['yaw'] = a.yaw
 ya = np.radians(J['side'].get('yaw', 0)); f = lambda t, u: [hs.EYE_X + hs.LID_A + (hs.LID_B - hs.LID_A) * t, float(hs.lid_curves(np.array([hs.LID_A + (hs.LID_B - hs.LID_A) * t]))[0 if u else 1][0]) + (.06 if u else -.06)]
 b = lambda t: [1.18 + 4.1 * t, float(hs.brow_curve(np.array([t]))[1][0])]; u_, l_ = hs.lip_borders(np.array([0.]))
@@ -23,5 +25,5 @@ if not a.pts:
     for n in N: p = where(n); y = front(p); print(n, '正面 x %.2f z %.2f' % tuple(p), '横顔の絵での位置 %.2f' % (y * np.cos(ya) + p[0] * np.sin(ya)))
     sys.exit()
 C, V = [], []
-for t in a.pts: n, v = t.rsplit('=', 1); p = where(n); y = front(p); d = (float(v) - p[0] * np.sin(ya)) / np.cos(ya) - y; C.append([abs(p[0]), p[1]]); V.append(d); print(n, '前後に動かす量 %+.2f cm (+ は奥へ)' % d)
-C, V = np.array(C), np.array(V); G = np.exp(-((C[:, None] - C[None]) ** 2).sum(-1) / (2 * a.r ** 2)); w = np.linalg.solve(G + np.eye(len(C)) * a.keep, V); print('合わせた後の残り', (V - G @ w).round(2).tolist()); J['deep'] = dict(c=C.tolist(), w=w.tolist(), r=a.r); json.dump(J, open(q, 'w'))
+for t in a.pts: n, v = t.rsplit('=', 1); p = where(n); y = front(p); d = 0. if v == 'そのまま' else (float(v) - p[0] * np.sin(ya)) / np.cos(ya) - y; C.append([abs(p[0]), p[1]]); V.append(d); print(n, '前後に動かす量 %+.2f cm (+ は奥へ)' % d)
+C, V = np.array(C), np.array(V); G = np.exp(-((C[:, None] - C[None]) ** 2).sum(-1) / (2 * a.r ** 2)); w = np.linalg.solve(G + np.eye(len(C)) * a.keep, V); print('合わせた後の残り', (V - G @ w).round(2).tolist()); J['deep'] = dict(c=(old['c'] if old else []) + C.tolist(), w=(old['w'] if old else []) + w.tolist(), r=a.r); json.dump(J, open(q, 'w'))

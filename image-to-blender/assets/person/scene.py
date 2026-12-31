@@ -22,16 +22,17 @@ def args():
     a.add_argument('--nohair', action='store_true')
     a.add_argument('--views', help='front,side,face,faceside: 遠近なしの正面と横。--out は %%s を含む名前にする')
     a.add_argument('--profile', action='store_true', help='頭を回さず, カメラを真横に置いて撮る (遠近なし。前後 -13〜11, 高さ 7〜-13 cm)')
+    a.add_argument('--tall', action='store_true', help='--profile の範囲を, 頭のてっぺんまで広げる (高さ 14〜-13 cm)')
     a.add_argument('--anim', action='store_true'); a.add_argument('--frames')
     return a.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
 
 
 # ---------- 材質 ----------
-SIDE_GAIN = np.ones(3, F); EAR = None
+SIDE_GAIN = np.ones(3, F); EAR = NAPE = None
 
 
-def mixcol(m, a, col):
-    x = m.n('Mix', dict(data_type='RGBA')); i = {s.identifier: s for s in x.inputs}; m.t.links.new(a, i['A_Color']); i['B_Color'].default_value = (*map(float, col), 1); m.t.links.new(m.attr('ear').outputs['Fac'], i['Factor_Float']); return next(o for o in x.outputs if o.identifier == 'Result_Color')
+def mixcol(m, a, col, by='ear'):
+    x = m.n('Mix', dict(data_type='RGBA')); i = {s.identifier: s for s in x.inputs}; m.t.links.new(a, i['A_Color']); i['B_Color'].default_value = (*map(float, col), 1); m.t.links.new(m.attr(by).outputs['Fac'], i['Factor_Float']); return next(o for o in x.outputs if o.identifier == 'Result_Color')
 
 
 def mixc(m, a, b, f):
@@ -76,9 +77,11 @@ def skin_mat(cache):
         d_ = np.load(ph); pu = m.n('UVMap', dict(uv_map='photo')); t_ = m.n('TexImage', dict(image=image('photo', d_['c'][::-1], True), extension='EXTEND', interpolation='Cubic'), Vector=pu)
         sp = os.path.join(PROJ, 'cache', 'side.npz')
         if os.path.exists(sp):  # 横を向いた所は, 三面図の横顔から写す
-            ts = m.n('TexImage', dict(image=image('photo_side', np.clip(np.load(sp)['c'][::-1] * SIDE_GAIN, .004, .95), True), extension='EXTEND', interpolation='Cubic'), Vector=m.n('UVMap', dict(uv_map='photo_side'))); base = mixc(m, base, ts.outputs[0], m.attr('side_w').outputs['Fac'])
+            ts = m.n('TexImage', dict(image=image('photo_side', np.clip(np.load(sp)['c'][::-1] * SIDE_GAIN, .004, .95), True), extension='EXTEND', interpolation='Cubic'), Vector=m.n('UVMap', dict(uv_map='photo_side'))); base = mixc(m, mixcol(m, base, NAPE, 'behind') if NAPE is not None else base, ts.outputs[0], m.attr('side_w').outputs['Fac'])
         x = m.n('Mix', dict(data_type='RGBA')); i_ = {s.identifier: s for s in x.inputs}; m.t.links.new(base, i_['A_Color']); m.t.links.new(t_.outputs[0], i_['B_Color']); m.t.links.new(m.attr('photo_w').outputs['Fac'], i_['Factor_Float']); base = next(o for o in x.outputs if o.identifier == 'Result_Color')
-    if EAR is not None: base = mixcol(m, base, EAR)
+    if EAR is not None:  # 耳は横顔の絵と形が合わないので写さない。色むらと, くぼみの赤みと影を付ける
+        en = m.n('ValToRGB', None, Fac=m.n('TexNoise', None, Vector=pos, Scale=1.1, Detail=8.0, Roughness=.65).outputs[0]); e0, e1 = en.color_ramp.elements; e0.position, e1.position = .32, .68; e0.color, e1.color = (*np.clip(np.multiply(EAR, (.84, .66, .60)), 0, 1), 1), (*np.clip(np.multiply(EAR, (.99, .97, .95)), 0, 1), 1)
+        base = mixc(m, base, mix(en.outputs[0], np.multiply(EAR, (.62, .34, .27)), m.attr('ear_in').outputs['Fac']), m.attr('ear').outputs['Fac'])
     m.set(b, 'Base Color', base)
     m.set(b, 'Subsurface Weight', 1.0); m.set(b, 'Subsurface Radius', (1.0, .36, .20)); m.set(b, 'Subsurface Scale', .11)
     m.set(b, 'Subsurface IOR', 1.4); m.set(b, 'Subsurface Anisotropy', .75)
@@ -217,19 +220,23 @@ def build(a):
         vd = np.array([0, hs.CAM_Y, hs.CAM_Z]) - q_; vd /= np.linalg.norm(vd, axis=1)[:, None]; fc = (no.reshape(-1, 3) * vd).sum(1)
         ix, iz = np.clip(((sx + 20) / .15).astype(int), 0, 266), np.clip(((sz + 25) / .15).astype(int), 0, 333); top = np.full((267, 334), 99.); np.minimum.at(top, (ix, iz), q_[:, 1])
         sp = os.path.join(PROJ, 'cache', 'side.npz'); has = os.path.exists(sp); noh = 1 - sstep(-.05, .30, bare) * (z_ > -7) * (1 - hs.is_ear(P)); lo, hi = (.30, .62) if has else (.02, .16)
-        kx = sstep(.30, .60, np.abs(no[:, 0])) if has else 0.0; lo, hi = lo * (.1 + .9 * kx), hi * (.35 + .65 * kx)  # 下を向いた所 (あごの下) は横顔に写らないので, 正面の絵を使う
+        lw = sstep(-8.0, -9.5, z_) * sstep(2.6, 4.0, ax_) * has; kx = np.maximum(sstep(.30, .60, np.abs(no[:, 0])), lw) if has else 0.0; lo, hi = lo * (.1 + .9 * kx) + .22 * lw, hi * (.35 + .65 * kx) + .22 * lw  # 下を向いた所 (あごの下) は横顔に写らないので, 正面の絵を使う
         wf = sstep(0, 1, (fc - lo) / (hi - lo)) * sstep(3.0, 1.6, q_[:, 1] - top[ix, iz]) * noh
-        wf = np.maximum(wf, sstep(-8.3, -9.3, z_) * sstep(.97, .85, np.abs(no[:, 0])) * sstep(-.22, -.42, no[:, 1]) * (q_[:, 1] < -1.5) * noh)  # あごの下は, 横顔にも写らないので, 正面の絵の色を使う。正面を向いていない面に使うと, 模様が伸びる
+        wf = np.maximum(wf, sstep(-8.3, -9.3, z_) * sstep(.97, .85, np.abs(no[:, 0])) * sstep(-.22, -.42, no[:, 1]) * (q_[:, 1] < -1.5) * noh * (sstep(4.4, 2.8, ax_) if has else 1))  # あごの下は, 横顔にも写らないので, 正面の絵の色を使う。正面を向いていない面に使うと, 模様が伸びる
         for _ in range(14):  # 境目がぎざぎざにならないように, 面の上でならす
             fm = wf[Q].mean(1); wf = np.bincount(Q.ravel(), np.repeat(fm, Q.shape[1]), len(P)) / np.maximum(np.bincount(Q.ravel(), minlength=len(P)), 1)
         wf = wf * noh; vattr(sk, 'photo_w', wf)
         if has:
-            global SIDE_GAIN, EAR
-            ya_ = math.radians(((WARP or {}).get('side') or {}).get('yaw', 0)); d = np.load(sp); h_, w_ = d['c'].shape[:2]; r_ = hs.place(P); u_, v_ = ((r_[:, 1] * math.cos(ya_) + np.abs(r_[:, 0]) * math.sin(ya_)) * float(d['k']) + float(d['col0'])) / w_, 1 - (float(d['row0']) - r_[:, 2] * float(d['k'])) / h_
-            ps = sk.data.uv_layers.new(name='photo_side'); ps.uv.foreach_set('vector', np.stack([u_, v_], 1)[vi].astype(F).ravel()); nx = np.abs(no.reshape(-1, 3)[:, 0]); vattr(sk, 'side_w', sstep(.10, .40, nx) * noh * (1 - hs.is_ear(P)) * (r_[:, 1] < 7) * sstep(-15, -13, z_))
+            global SIDE_GAIN, EAR, NAPE
+            ya_ = math.radians(((WARP or {}).get('side') or {}).get('yaw', 0)); d = np.load(sp); h_, w_ = d['c'].shape[:2]; r_ = hs.place(P); y2, z2 = r_[:, 1] * math.cos(ya_) + np.abs(r_[:, 0]) * math.sin(ya_), r_[:, 2]; ie = hs.is_ear(P); ep = (LOOK['ears'] or {}).get('photo')
+            if ep:  # 横顔の絵の耳 [左, 上, 右, 下] (cm) を, 3D の耳の大きさに合わせて写す
+                j = ie > .5; a0, a1, b0, b1 = *np.percentile(y2[j], [1, 99]), *np.percentile(z2[j], [1, 99]); y2 = y2 + ie * (ep[0] + (y2 - a0) * (ep[2] - ep[0]) / (a1 - a0) - y2); z2 = z2 + ie * (ep[3] + (z2 - b0) * (ep[1] - ep[3]) / (b1 - b0) - z2); print('耳の範囲 (前後, 高さ)', np.round([a0, b1, a1, b0], 2))
+            u_, v_ = (y2 * float(d['k']) + float(d['col0'])) / w_, 1 - (float(d['row0']) - z2 * float(d['k'])) / h_
+            ps = sk.data.uv_layers.new(name='photo_side'); ps.uv.foreach_set('vector', np.stack([u_, v_], 1)[vi].astype(F).ravel()); nx = np.abs(no.reshape(-1, 3)[:, 0]); vattr(sk, 'side_w', np.maximum(sstep(.10, .40, nx), sstep(.0, .12, nx) * lw) * noh * (1 - ie * (not ep)) * (r_[:, 1] < 7) * sstep(-15, -13, z_))
             c1 = np.load(os.path.join(PROJ, 'cache', 'photo.npz'))['c']; j_ = np.where((fc > .4) & (fc < .7) & (nx > .5) & (np.abs(z_ + 3) < 3) & (y_ < -2) & (wf > .2))[0]
             s1 = c1[np.clip((.5 - (sz[j_] - FRAME['cz']) / FRAME['h_cm']) * c1.shape[0], 0, c1.shape[0] - 1).astype(int), np.clip(((sx[j_] - FRAME['cx']) / FRAME['w_cm'] + .5) * c1.shape[1], 0, c1.shape[1] - 1).astype(int)]; s2 = d['c'][np.clip((1 - v_[j_]) * h_, 0, h_ - 1).astype(int), np.clip(u_[j_] * w_, 0, w_ - 1).astype(int)]
-            SIDE_GAIN = (np.median(s1, 0) / np.median(s2, 0)).astype(F); EAR = np.median(d['c'][int(float(d['row0']) + 1.0 * float(d['k'])):int(float(d['row0']) + 3.5 * float(d['k'])), int(float(d['col0']) - 3.0 * float(d['k'])):int(float(d['col0']) - 1.0 * float(d['k']))].reshape(-1, 3), 0) * SIDE_GAIN * [1.08, .97, .95]; vattr(sk, 'ear', hs.is_ear(P) * (1 - wf) * .8) ; print('横の色の倍率', SIDE_GAIN.round(2), len(j_))
+            SIDE_GAIN = (np.median(s1, 0) / np.median(s2, 0)).astype(F); EAR = np.median(d['c'][int(float(d['row0']) + 1.0 * float(d['k'])):int(float(d['row0']) + 3.5 * float(d['k'])), int(float(d['col0']) - 3.0 * float(d['k'])):int(float(d['col0']) - 1.0 * float(d['k']))].reshape(-1, 3), 0) * SIDE_GAIN * [1.08, .97, .95]; vattr(sk, 'ear', ie * (1 - wf) * (.9 if not ep else 1 - .85 * sstep(.05, .35, nx) * (r_[:, 0] * no[:, 0] > 0))); vattr(sk, 'ear_in', hs.is_ear(P) * (sstep(.25, .85, hd[2]) * .75 if len(hd) > 2 else 0 * z_)); r0, c0, k0 = float(d['row0']), float(d['col0']), float(d['k']); NAPE = np.median(d['c'][int(r0 + 8 * k0):int(r0 + 12 * k0), int(c0 + 1 * k0):int(c0 + 5 * k0)].reshape(-1, 3), 0) * SIDE_GAIN; vattr(sk, 'behind', sstep(-1, 2, y_) * (z_ > -26) * (1 - sstep(-.22, .12, bare) * (z_ > -7)))  # 首の後ろは, どの絵にも写らない。横の首の色でそろえる
+            print('横の色の倍率', SIDE_GAIN.round(2), len(j_))
     sk.data.materials.clear(); sk.data.materials.append(skin_mat(a.cache))
     cp, cq = PARTS['cloth'](a.cache)
     if LOOK['cloth']['kind'] == 'none': cq = cq[:1]  # 服なし: 面を 1 枚だけ残して動きの処理を共通にする
@@ -281,8 +288,8 @@ if __name__ == '__main__':
             bpy.data.objects['Wall'].hide_render = yaw != 0
             render(g['sc'], a.out % v)
     elif a.profile:
-        cam = g['sc'].camera; cam.data.type = 'ORTHO'; cam.data.shift_x = cam.data.shift_y = 0; r = g['sc'].render; r.resolution_x, r.resolution_y, r.resolution_percentage = 960, 800, 100; cam.data.ortho_scale = 20  # 縦 (sensor_fit が VERTICAL) の長さ
-        ya = math.radians((WARP.get('side') or {}).get('yaw', 0)); cam.location, cam.rotation_euler = (84 * math.cos(ya), -1 / math.cos(ya) - 84 * math.sin(ya), -3), (math.pi / 2, 0, math.pi / 2 - ya); bpy.data.objects['Wall'].hide_render = True
+        cam = g['sc'].camera; cam.data.type = 'ORTHO'; cam.data.shift_x = cam.data.shift_y = 0; r = g['sc'].render; r.resolution_x, r.resolution_y, r.resolution_percentage = 960, 800, 100; top_, len_ = (14, 27) if a.tall else (7, 20); cam.data.ortho_scale = len_; r.resolution_y = int(40 * len_)  # 縦 (sensor_fit が VERTICAL) の長さ
+        ya = math.radians((WARP.get('side') or {}).get('yaw', 0)); cam.location, cam.rotation_euler = (84 * math.cos(ya), -1 / math.cos(ya) - 84 * math.sin(ya), top_ - len_ / 2), (math.pi / 2, 0, math.pi / 2 - ya); bpy.data.objects['Wall'].hide_render = True
         fo = bpy.data.objects['Flash']; fo.location = (80, -35, 24); fo.rotation_euler = (Vector((0, -3, -2)) - fo.location).to_track_quat('-Z', 'Y').to_euler(); render(g['sc'], a.out)
     elif a.frames:
         for f in map(int, a.frames.split(',')): g['sc'].frame_set(f); render(g['sc'], a.out % f, a.crop)

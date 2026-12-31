@@ -371,8 +371,8 @@ def streak(n=300, npt=48, seed=5):
         a, b = np.full(x.shape, -14, F), np.full(x.shape, 1, F)
         for _ in range(16): y = (a + b) / 2; s = env(x.ravel().astype(F), y.ravel().astype(F), z.ravel().astype(F)).reshape(x.shape) < 0; b = np.where(s, y, b); a = np.where(s, a, y)
         return b
-    sl = np.abs(front(at(KX) + .15) - front(at(KX) - .15)) / .3; wd = np.minimum(at(KW), (LOOK['streak'] or {}).get('half', .46) / np.sqrt(1 + sl ** 2))  # 横を向いた面では, 正面で細く見えても実際は太い。面に沿った太さで決める
-    wd = np.maximum(wd, .62 * at(KW)); u = np.where(out[:, None], u * wd / at(KW), u); x = at(KX) + wd * u + waves(n, npt, rng, np.where(out, .05, .015)[:, None, None], .6, 2.0)[..., 0]
+    sl = np.abs(front(at(KX) + .15) - front(at(KX) - .15)) / .3; wd = np.minimum(at(KW), (LOOK['streak'] or {}).get('half', .34) / np.sqrt(1 + sl ** 2))  # 横を向いた面では, 正面で細く見えても実際は太い。面に沿った太さで決める
+    wd = np.maximum(wd, .50 * at(KW)); u = np.where(out[:, None], u * wd / at(KW), u); x = at(KX) + wd * u + waves(n, npt, rng, np.where(out, .05, .015)[:, None, None], .6, 2.0)[..., 0]
     # x と z は変えずに, y だけ動かして髪の外側の面に乗せる
     lo, hi = np.full(x.shape, -14, F), np.full(x.shape, 1, F)
     for _ in range(22):

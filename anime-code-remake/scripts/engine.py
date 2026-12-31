@@ -44,6 +44,7 @@ MAT={
  'shadow':((22,30,48),)*4,
 }
 INK=(26,18,20);LW=[1.];SC=[1.]
+FIN={'soft':.45,'grain':.45,'blotch':2.5,'hatch':.2}   # 仕上げ: 全体のぼかし px / 細かいざらつき / 大きいむら / 背景の斜めの筆目
 SOFT={'floor':((20,30,47),105,10),'blush':((250,170,150),112,None),'shine':((255,254,250),220,2.5)}
 NOAUTO={'whsh','frl','irisk','irisd','irisl','pupil','lash','brow','tanin','sole','iris','ink','glint','blush','peach','shadow','eyew','coatd','grey','cuff','eye','lace','laced','eyelet'}
 AUTO={'skin':.75,'hair':.8,'white':.9}
@@ -51,6 +52,7 @@ def setup(cfg):
     """project.json の中身を受け取って、サイズと材質を差し替える"""
     global W,H,INK
     W,H=cfg['width'],cfg['height'];paper.cache_clear()
+    FIN.update(cfg.get('finish',{}))
     if 'ink' in cfg:INK=tuple(cfg['ink']);MAT['ink']=(INK,)*4
     for k,(c,a,b) in cfg.get('soft',{}).items():SOFT[k]=(tuple(c),a,b);MAT[k]=(tuple(c),)*4;NOAUTO.add(k)
     for k,v in cfg.get('materials',{}).items():
@@ -490,7 +492,7 @@ def background(stops,f,bc=600,cloud=1.,drift=(0.6,0.),zoom=1.):
     yy=np.clip(y[:,None]+n1*120*m0,-200,H+219)
     im=np.stack([np.interp(yy,ys,[s[1][c] for s in stops]) for c in range(3)],-1)
     im+=(n1*m0)[...,None]*np.array([10,12,14])+n2[...,None]*np.array([7,2,6])
-    g,m,d=paper();im+=(d*.55+g*.6)[...,None];return im
+    g,m,d=paper();im+=(d*.55*FIN['hatch']+g*.6*FIN['grain'])[...,None];return im
 def render(els,stops,f,glow=None,**kw):
     import cv2
     bg=background(stops,f,**kw)
@@ -499,11 +501,12 @@ def render(els,stops,f,glow=None,**kw):
     a=sf.toarray(colorType=skia.kRGBA_8888_ColorType).astype(np.float32);al=a[...,3:]/255
     g,m,d=paper();fg=a[...,:3]
     # toarray は非乗算済み
-    k=1+(.011*g+.004*m)[...,None];lum=fg.mean(-1,keepdims=True)/255
+    k=1+(.011*g*FIN['grain']+.004*m*FIN['blotch'])[...,None];lum=fg.mean(-1,keepdims=True)/255
     fg=fg*(1+(k-1)*np.clip(1.5-lum,.35,1.2))
     im=bg*(1-al)+fg*al
     if glow:
         for (x,y,r,s,cl) in glow:
             Y,X=np.mgrid[0:H,0:W];im+=s*np.exp(-((X-x)**2+(Y-y)**2)/(2*r*r))[...,None]*np.array(cl)*(1-im/300)
-    im=cv2.GaussianBlur(np.clip(im,0,255).astype(np.float32),(0,0),.62)
+    im=np.clip(im,0,255).astype(np.float32)
+    if FIN['soft']>.05:im=cv2.GaussianBlur(im,(0,0),FIN['soft'])
     return im

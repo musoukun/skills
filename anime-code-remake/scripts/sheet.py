@@ -33,7 +33,8 @@ if __name__=="__main__":
     if len(sys.argv)<4:sys.exit(__doc__)
     m,out,fs=sys.argv[1],sys.argv[2],fr(sys.argv[3]);A=sys.argv[4:];box=[0,0,W,H]
     if m=='view':
-        if A and ',' in A[0]:box=[int(v) for v in A.pop(0).split(',')]
+        q=[v for v in A if ',' in v];A=[v for v in A if ',' not in v]     # 範囲は、倍率の前でも後でもよい
+        if q:box=[int(v) for v in q[0].split(',')]
         z=float(A[0]) if A else 1.
         if z>12:sys.exit(f'view の数字は倍率です（{z:g} 倍になっています）。幅ではなく、1〜6 くらいで指定してください')
         st=int(A[1]) if len(A)>1 else (100 if z<1.6 else 50 if z<2.6 else 20);t=[]

@@ -18,7 +18,7 @@ tint = lambda name, c: tuple(float(np.clip(a * b, 0, .95)) for a, b in zip(c, LO
 def args():
     a = argparse.ArgumentParser(); a.set_defaults(cache=CACHE)
     a.add_argument('--res', type=float, default=.5); a.add_argument('--spp', type=int, default=64)
-    a.add_argument('--crop'); a.add_argument('--out'); a.add_argument('--save'); a.add_argument('--turn', type=float, default=0)
+    a.add_argument('--crop'); a.add_argument('--out'); a.add_argument('--save'); a.add_argument('--turn', type=float, default=0, help='カメラを人のまわりに回す角度。頭も体も動かさない'); a.add_argument('--bust', action='store_true', help='肩と胸の上まで入る画角にする'); a.add_argument('--orbit', help='カメラを回しながら続けて撮る角度 (例 -90,-45,0)。--out は %%04d 入り'); a.add_argument('--first', type=int, default=0)
     a.add_argument('--nohair', action='store_true')
     a.add_argument('--views', help='front,side,face,faceside: 遠近なしの正面と横。--out は %%s を含む名前にする')
     a.add_argument('--profile', action='store_true', help='頭を回さず, カメラを真横に置いて撮る (遠近なし。前後 -13〜11, 高さ 7〜-13 cm)')
@@ -100,7 +100,29 @@ def photo_uv(o, q):
     k = (hs.LENS_Y - hs.CAM_Y) / (q[:, 1] - hs.CAM_Y); uv = np.stack([(q[:, 0] * k - FRAME['cx']) / FRAME['w_cm'] + .5, (hs.CAM_Z + (q[:, 2] - hs.CAM_Z) * k - FRAME['cz']) / FRAME['h_cm'] + .5], 1); vi = np.empty(len(o.data.loops), np.int32); o.data.loops.foreach_get('vertex_index', vi); o.data.uv_layers.new(name='photo').uv.foreach_set('vector', uv[vi].astype(F).ravel())
 
 
-def cloth_mat():
+def in_photo(q):
+    """お手本の絵に写っている所だけ 1。外では端の色が伸びて縞になるので, 写した色を使わない。"""
+    k = (hs.LENS_Y - hs.CAM_Y) / (q[:, 1] - hs.CAM_Y); u = np.abs(q[:, 0] * k - FRAME['cx']) / FRAME['w_cm']; v = (FRAME['cz'] - hs.CAM_Z - (q[:, 2] - hs.CAM_Z) * k) / FRAME['h_cm']  # 上の端より上は髪なので見ない
+    return sstep(.505, .47, u) * sstep(.505, .47, v)
+
+
+def cloth_w(q, Q):
+    """服に, お手本の色としわを写す強さ。正面を向いていて, 絵に写っている所だけ 1。"""
+    fn = np.cross(q[Q[:, 2]] - q[Q[:, 0]], q[Q[:, -1]] - q[Q[:, 1]]); no = np.stack([np.bincount(Q.ravel(), np.repeat(fn[:, i], Q.shape[1]), len(q)) for i in range(3)], 1); no /= np.maximum(np.linalg.norm(no, axis=1), 1e-9)[:, None]; no *= np.sign((no * (q - [0, 1, q[:, 2].mean()])).sum(1).mean())
+    vd = np.array([0, hs.CAM_Y, hs.CAM_Z]) - q; vd /= np.linalg.norm(vd, axis=1)[:, None]; w = sstep(.12, .42, (no * vd).sum(1)) * in_photo(q)
+    for _ in range(10): w = np.bincount(Q.ravel(), np.repeat(w[Q].mean(1), Q.shape[1]), len(q)) / np.maximum(np.bincount(Q.ravel(), minlength=len(q)), 1)
+    return w
+
+
+def cloth_plain(q, w):
+    """お手本に写っていない所の服の色。髪がかからない, 胸の真ん中の色を使う。"""
+    c = cloth_photo(); k = (hs.LENS_Y - hs.CAM_Y) / (q[:, 1] - hs.CAM_Y); j = (w > .8) & (np.abs(q[:, 0]) < 4.5); h, wd = c.shape[:2]
+    if j.sum() < 50: return np.median(c.reshape(-1, c.shape[-1]), 0)[:3]
+    x = ((q[j, 0] * k[j] - FRAME['cx']) / FRAME['w_cm'] + .5) * wd; y = (.5 - (hs.CAM_Z + (q[j, 2] - hs.CAM_Z) * k[j] - FRAME['cz']) / FRAME['h_cm']) * h
+    return np.median(c[np.clip(y, 0, h - 1).astype(int), np.clip(x, 0, wd - 1).astype(int)], 0)[:3]
+
+
+def cloth_mat(plain=None):
     m = Mat('Cotton'); rib, trim, edge = m.attr('rib').outputs['Fac'], m.attr('trim').outputs['Fac'], m.attr('edge').outputs['Fac']
     pos = m.attr('rest').outputs['Vector']
     wave = m.math('ABSOLUTE', m.math('SINE', m.math('MULTIPLY', rib, math.pi / .13)))
@@ -114,7 +136,7 @@ def cloth_mat():
     c = m.n('ValToRGB', None, Fac=wave); c.color_ramp.elements[0].color = (*tint('cloth', np.multiply(LOOK['cloth']['color'], (.52, .53, .55))), 1); c.color_ramp.elements[1].color = (*tint('cloth', np.multiply(LOOK['cloth']['color'], (.86, .87, .90))), 1); c.color_ramp.elements[1].position = .7
     b = m.n('BsdfPrincipled', None, Roughness=.92, Normal=bmp); m.set(b, 'Base Color', c.outputs[0]); m.set(b, 'Specular IOR Level', .15)
     if cloth_photo() is not None:  # お手本に服が写っていれば, 色としわを写す
-        m.set(b, 'Base Color', m.n('TexImage', dict(image=image('photo_cloth', cloth_photo()[::-1], True), extension='EXTEND', interpolation='Cubic'), Vector=m.n('UVMap', dict(uv_map='photo'))).outputs[0]); bmp.inputs['Strength'].default_value = .25; m.set(b, 'Specular IOR Level', .05); return m.surface(b)
+        m.set(b, 'Base Color', mixcol(m, m.n('TexImage', dict(image=image('photo_cloth', cloth_photo()[::-1], True), extension='EXTEND', interpolation='Cubic'), Vector=m.n('UVMap', dict(uv_map='photo'))).outputs[0], plain, 'cloth_out')); bmp.inputs['Strength'].default_value = .25; m.set(b, 'Specular IOR Level', .05); return m.surface(b)
     m.set(b, 'Sheen Weight', .25); m.set(b, 'Sheen Roughness', .5); m.set(b, 'Subsurface Weight', .3); m.set(b, 'Subsurface Radius', (1, 1, 1)); m.set(b, 'Subsurface Scale', .08)
     return m.surface(b)
 
@@ -225,7 +247,7 @@ def build(a):
         wf = np.maximum(wf, sstep(-8.3, -9.3, z_) * sstep(.97, .85, np.abs(no[:, 0])) * sstep(-.22, -.42, no[:, 1]) * (q_[:, 1] < -1.5) * noh * (sstep(4.4, 2.8, ax_) if has else 1))  # あごの下は, 横顔にも写らないので, 正面の絵の色を使う。正面を向いていない面に使うと, 模様が伸びる
         for _ in range(14):  # 境目がぎざぎざにならないように, 面の上でならす
             fm = wf[Q].mean(1); wf = np.bincount(Q.ravel(), np.repeat(fm, Q.shape[1]), len(P)) / np.maximum(np.bincount(Q.ravel(), minlength=len(P)), 1)
-        wf = wf * noh; vattr(sk, 'photo_w', wf)
+        wf = wf * noh * in_photo(q_); vattr(sk, 'photo_w', wf)
         if has:
             global SIDE_GAIN, EAR, NAPE
             ya_ = math.radians(((WARP or {}).get('side') or {}).get('yaw', 0)); d = np.load(sp); h_, w_ = d['c'].shape[:2]; r_ = hs.place(P); y2, z2 = r_[:, 1] * math.cos(ya_) + np.abs(r_[:, 0]) * math.sin(ya_), r_[:, 2]; ie = hs.is_ear(P); ep = (LOOK['ears'] or {}).get('photo')
@@ -240,7 +262,7 @@ def build(a):
     sk.data.materials.clear(); sk.data.materials.append(skin_mat(a.cache))
     cp, cq = PARTS['cloth'](a.cache)
     if LOOK['cloth']['kind'] == 'none': cq = cq[:1]  # 服なし: 面を 1 枚だけ残して動きの処理を共通にする
-    cl = add_mesh('Cloth', hs.place(cp, False), cq, cloth_mat()); vattr(cl, 'rest', cp, 'FLOAT_VECTOR'); photo_uv(cl, hs.place(cp, False))
+    cw = hs.place(cp, False); w_ = cloth_w(cw, cq) if cloth_photo() is not None else np.ones(len(cw)); cl = add_mesh('Cloth', cw, cq, cloth_mat(cloth_plain(cw, w_) if cloth_photo() is not None else None)); vattr(cl, 'cloth_out', 1 - w_); vattr(cl, 'rest', cp, 'FLOAT_VECTOR'); photo_uv(cl, hs.place(cp, False))
     e1, e2 = hs.cloth_edges(*cp.T); e = np.minimum(e1, e2)
     nf, nw = LOOK['cloth']['neck'], LOOK['cloth']['neck_w']; am = -15.9 - nf; xs = np.linspace(0, 9, 400); np_ = LOOK['cloth']['neck_p']; bot = nf + am * (xs / nw) ** np_; al = np.r_[0, np.cumsum(np.hypot(np.diff(xs), np.diff(bot)))]
     sl = am * np_ / nw * (np.clip(np.abs(cp[:, 0]) / nw, 0, 1.25)) ** (np_ - 1)
@@ -267,12 +289,30 @@ def build(a):
     return dict(sc=sc, skin=sk, P=P, Q=Q, head=head, piv=piv, eyes=ey, brows=br, B=B, lashes=la, L=L, lup=lup, lsd=lsd, hair=hh, streak=st, H=H, S=S, fuzz=fz, Z=Z, beard=bd, D=D, cloth=cl, CP=hs.place(cp, False))
 
 
+# ---------- 別の角度から見る ----------
+def bust(g):
+    """頭のてっぺんから胸の上までが入る画角にする。首のすぐ下で切ると, 体ごと横から見ているのか, 首を回したのかが絵から分からない。"""
+    low = []
+    for o in (g['skin'], g['cloth']):
+        q = np.empty(len(o.data.vertices) * 3, F); o.data.vertices.foreach_get('co', q); q = q.reshape(-1, 3); t = ((np.arctan2(q[:, 0], q[:, 1] - 1) / math.tau + .5) * 24).astype(int) % 24; low.append(max((q[t == i, 2].min() for i in range(24) if (t == i).any()), default=-30))
+    D = hs.LENS_Y - hs.CAM_Y; bot = hs.CAM_Z + (max(low) + 1.0 - hs.CAM_Z) * D / (D + 20); top = 15.5; h = top - bot; c = g['sc'].camera.data  # 奥の肩の下の端が, 絵に入らない高さ
+    c.lens = 36 * D / h; c.shift_x = 0; c.shift_y = ((top + bot) / 2 - hs.CAM_Z) / h; print('肩まで入れた範囲 (cm)', round(bot, 1), top, np.round(low, 1))
+
+
+def orbiter(g):
+    """カメラを人のまわりに回す処理を返す。頭も体も動かさない。カメラに付いたフラッシュと, 後ろの壁も一緒に回す。"""
+    from mathutils import Matrix
+    bpy.context.view_layer.update(); t = Matrix.Translation((0, 1.0, 0)); O = [(o, o.matrix_world.copy()) for o in [g['sc'].camera] + [bpy.data.objects[n] for n in ('Flash', 'Bounce', 'Wall')]]  # (0, 1) は首の中心
+    def go(deg):
+        R = t @ Matrix.Rotation(math.radians(-deg), 4, 'Z') @ t.inverted()
+        for o, m in O: o.matrix_world = R @ m
+    return go
+
+
 if __name__ == '__main__':
     a = args(); hs.FLAT = bool(a.views); orbit, a.turn = (0, a.turn) if a.anim else (a.turn, 0); g = build(a)
-    if orbit:  # 首だけをねじらず, カメラと光と壁を頭のまわりに回して, 体ごと別の向きから見る
-        from mathutils import Matrix
-        t_ = Matrix.Translation((0, -1.0, 0)); R_ = t_ @ Matrix.Rotation(math.radians(-orbit), 4, 'Z') @ t_.inverted(); bpy.context.view_layer.update()
-        for o in [g['sc'].camera] + [bpy.data.objects[n] for n in ('Flash', 'Bounce', 'Wall')]: o.matrix_world = R_ @ o.matrix_world
+    if a.bust or a.orbit: bust(g)
+    go = orbiter(g); go(orbit)
     if a.anim:
         import anim; t = time.time(); r = anim.rig(g, sys.modules['__main__']); anim.animate(g, r); print('rig', round(time.time() - t, 1), 's')
     if a.views:
@@ -291,6 +331,8 @@ if __name__ == '__main__':
         cam = g['sc'].camera; cam.data.type = 'ORTHO'; cam.data.shift_x = cam.data.shift_y = 0; r = g['sc'].render; r.resolution_x, r.resolution_y, r.resolution_percentage = 960, 800, 100; top_, len_ = (14, 27) if a.tall else (7, 20); cam.data.ortho_scale = len_; r.resolution_y = int(40 * len_)  # 縦 (sensor_fit が VERTICAL) の長さ
         ya = math.radians((WARP.get('side') or {}).get('yaw', 0)); cam.location, cam.rotation_euler = (84 * math.cos(ya), -1 / math.cos(ya) - 84 * math.sin(ya), top_ - len_ / 2), (math.pi / 2, 0, math.pi / 2 - ya); bpy.data.objects['Wall'].hide_render = True
         fo = bpy.data.objects['Flash']; fo.location = (80, -35, 24); fo.rotation_euler = (Vector((0, -3, -2)) - fo.location).to_track_quat('-Z', 'Y').to_euler(); render(g['sc'], a.out)
+    elif a.orbit:
+        for i, d in enumerate(map(float, a.orbit.split(','))): go(d); render(g['sc'], a.out % (i + a.first), a.crop)
     elif a.frames:
         for f in map(int, a.frames.split(',')): g['sc'].frame_set(f); render(g['sc'], a.out % f, a.crop)
     elif a.out: render(g['sc'], a.out, a.crop)
